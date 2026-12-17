@@ -1,0 +1,32 @@
+# Local stand-ins for the Azure services IEFMS uses.
+#   postgres -> Azure Database for PostgreSQL (Flexible Server)
+#   azurite  -> Azure Blob Storage (Microsoft's official emulator; same SDK, same API)
+# Ports are unusual on purpose so they don't clash with other projects on this PC.
+name: notes-azure-lab
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: iefms
+      POSTGRES_PASSWORD: iefms_local_pw
+      POSTGRES_DB: iefms
+    ports:
+      - "127.0.0.1:5450:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iefms -d iefms"]
+      interval: 5s
+      retries: 20
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --loose --skipApiVersionCheck
+    ports:
+      - "127.0.0.1:10100:10000"
+    volumes:
+      - azurite:/data
+
+volumes:
+  pgdata:
+  azurite:

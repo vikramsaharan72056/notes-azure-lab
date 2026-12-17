@@ -1,0 +1,58 @@
+' COMS agent: EscalateOverdue
+' Trigger: scheduled, daily at 06:00, on server CN=DominoProd/O=Acme
+' Target: all documents in the database
+' This is the LotusScript you will re-implement as an Azure Function (timer trigger).
+
+Option Public
+Option Declare
+
+Sub Initialize
+	Dim session As New NotesSession
+	Dim db As NotesDatabase
+	Dim view As NotesView
+	Dim doc As NotesDocument
+	Dim nextDoc As NotesDocument
+	Dim created As NotesDateTime
+	Dim cutoff As New NotesDateTime("Today")
+	Dim memo As NotesDocument
+	Dim priority As String
+
+	Set db = session.CurrentDatabase
+	Set view = db.GetView("By Status")
+	Call cutoff.AdjustDay(-7)
+
+	Set doc = view.GetFirstDocument
+	Do While Not (doc Is Nothing)
+		Set nextDoc = view.GetNextDocument(doc)
+
+		' Old documents store Priority as a number (1 = High), new ones as text
+		If doc.HasItem("Priority") Then
+			If IsNumeric(doc.GetItemValue("Priority")(0)) Then
+				If doc.GetItemValue("Priority")(0) = 1 Then priority = "HIGH" Else priority = "OTHER"
+			Else
+				priority = UCase(doc.GetItemValue("Priority")(0))
+			End If
+		End If
+
+		Set created = New NotesDateTime(doc.Created)
+		If UCase(doc.Status(0)) = "OPEN" And priority = "HIGH" And created.TimeDifference(cutoff) < 0 Then
+			If doc.Escalated(0) <> "1" Then
+				Call doc.ReplaceItemValue("Escalated", "1")
+				Call doc.ReplaceItemValue("EscalatedOn", Now)
+				Call doc.Save(True, False)
+
+				Set memo = db.CreateDocument
+				memo.Form = "Memo"
+				memo.SendTo = GetManager(doc.Requester(0))
+				memo.Subject = "Escalation: " & doc.RequestNo(0) & " - " & doc.Subject(0)
+				Call memo.Send(False)
+			End If
+		End If
+		Set doc = nextDoc
+	Loop
+End Sub
+
+Function GetManager(requester As String) As String
+	' Looks up the requester's manager in names.nsf (simplified)
+	GetManager = "CN=Ravi Kumar/OU=Ops/O=Acme"
+End Function

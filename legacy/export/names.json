@@ -1,0 +1,60 @@
+{
+  "people": [
+    {
+      "notesName": "CN=Ravi Kumar/OU=Ops/O=Acme",
+      "email": "ravi.kumar@acme.example",
+      "ou": "Ops"
+    },
+    {
+      "notesName": "CN=Anita Shah/OU=Ops/O=Acme",
+      "email": "anita.shah@acme.example",
+      "ou": "Ops"
+    },
+    {
+      "notesName": "CN=Mohit Verma/OU=Facilities/O=Acme",
+      "email": "mohit.verma@acme.example",
+      "ou": "Facilities"
+    },
+    {
+      "notesName": "CN=Priya Nair/OU=Facilities/O=Acme",
+      "email": "priya.nair@acme.example",
+      "ou": "Facilities"
+    },
+    {
+      "notesName": "CN=John DSouza/OU=IT/O=Acme",
+      "email": "john.dsouza@acme.example",
+      "ou": "IT"
+    },
+    {
+      "notesName": "CN=Fatima Khan/OU=HR/O=Acme",
+      "email": "fatima.khan@acme.example",
+      "ou": "HR"
+    },
+    {
+      "notesName": "CN=Suresh Iyer/OU=Finance/O=Acme",
+      "email": "suresh.iyer@acme.example",
+      "ou": "Finance"
+    },
+    {
+      "notesName": "CN=Meera Joshi/OU=Ops/O=Acme",
+      "email": "meera.joshi@acme.example",
+      "ou": "Ops"
+    },
+    {
+      "notesName": "CN=Old Admin/OU=IT/O=Acme",
+      "email": "",
+      "ou": "IT"
+    }
+  ],
+  "groups": {
+    "OpsTeam": [
+      "Ravi Kumar",
+      "Anita Shah",
+      "Meera Joshi"
+    ],
+    "FacilitiesTeam": [
+      "Mohit Verma",
+      "Priya Nair"
+    ]
+  }
+}
