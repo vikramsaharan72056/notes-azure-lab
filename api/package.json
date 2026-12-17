@@ -1,0 +1,24 @@
+{
+  "name": "iefms-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "test": "tsx --test src/*.test.ts"
+  },
+  "dependencies": {
+    "@azure/storage-blob": "^12.34.0",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "prom-client": "^15.1.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

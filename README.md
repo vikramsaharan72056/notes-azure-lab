@@ -64,10 +64,49 @@ SELECT u.display_name, can_read(u.id, r.id) FROM users u, (SELECT id FROM reques
 | **Cut-over** | `migrate:delta` | Full load early → freeze Notes read-only → final delta → switch users |
 | **Reconciliation** | `validate.ts` | Counts, per-field checksums, blob hashes, security tests; exit 1 gates the go-live |
 
+## Phase 2: the new application (done)
+
+```
+api/        Node.js + Express API (TypeScript)       http://localhost:4100   (health, metrics, /api/...)
+web/        React + Vite UI                           http://localhost:5190
+functions/  Azure Functions app (Node v4 model)       http://localhost:7072   EscalateOverdue: timer + HTTP trigger
+```
+
+Run (with `npm run infra:up` and the migration loaded):
+
+```bash
+cd api && npm install && npm start                 # API, applies schema-phase2.sql on start
+cd web && npm install && npm run dev               # UI; sign in as any person (dev sign-in)
+cd functions && npm install && npm start           # Functions host (Core Tools)
+curl -X POST http://localhost:7072/api/escalateOverdueNow   # run the agent now
+cd api && npm test        # 8 security tests (Readers, Authors, ACL levels, escaping)
+cd functions && npm test  # 2 escalation tests (inside a rolled-back transaction)
+```
+
+If `npm start` in `functions/` says the Core Tools binary is missing, unzip
+`node_modules/azure-functions-core-tools/bin/Azure.Functions.Cli.win-x64.*.zip` into that same `bin` folder
+(the npm wrapper's own unpacking is unreliable on Windows).
+
+| Notes | IEFMS | Where |
+|---|---|---|
+| Sign-in with Notes ID | Microsoft **Entra ID** token (`oid`, `preferred_username`, `groups`, `roles` claims). Dev mode issues tokens with the same claims | `api/src/auth.ts` |
+| ACL levels (Reader/Author/Editor/Manager) | `acl_entries` + `acl_level()` | `api/src/schema-phase2.sql` |
+| Readers field | `can_read()` on every query; hidden records answer **404, not 403** (don't reveal they exist) | `api/src/app.ts` |
+| Authors field | `can_edit()`: Editors edit everything they can read; Authors only where named | `schema-phase2.sql` |
+| Views | `GET /api/requests?view=status\|mine\|escalations\|number` + SQL indexes | `api/src/app.ts` |
+| Rich text in the Notes client | HTML rendered with **DOMPurify** (never trust migrated HTML) | `web/src/App.tsx` |
+| Doclinks | `/requests/<id>` links opened inside the app | `web/src/App.tsx` |
+| `$UpdatedBy`, revisions | `audit_log` table | `app.ts` |
+| Scheduled agent | **Azure Function**, timer trigger, set-based SQL, idempotent, `FOR UPDATE SKIP LOCKED` | `functions/src/escalate.ts` |
+| Agent sends mail | **Outbox** table `notifications` written in the same transaction | `escalate.ts` |
+| Server log | `/metrics` for Prometheus (`iefms_access_denied_total`, request durations) | `app.ts` |
+
+**Timer time zones (a real gotcha).** NCRONTAB has six fields (seconds first). In Azure a function app runs in **UTC**
+unless the plan supports `WEBSITE_TIME_ZONE`, so `0 30 0 * * *` = 06:00 IST. Locally, Core Tools on Windows uses
+**your PC's** time zone, so the same schedule shows as 00:30 IST. Always check the "next 5 occurrences" the host prints.
+
 ## Roadmap (next phases)
 
-- **Phase 2: the app.** Node.js API (enforces `can_read`), sign-in with roles like Entra ID, a React UI (lists = the old views),
-  and `EscalateOverdue` rebuilt as an **Azure Function** (timer trigger, runs locally with Azure Functions Core Tools).
 - **Phase 3: DevOps.** Dockerfiles, Kubernetes (local cluster with kind: deployment, service, ingress, configmap/secret,
   rolling update), GitHub Actions CI (test → build image → deploy).
 - **Phase 4: cloud + operations.** Terraform for the Azure resources (resource group, PostgreSQL, storage account, container app or AKS,

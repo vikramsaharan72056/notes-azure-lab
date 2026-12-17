@@ -1,0 +1,23 @@
+{
+  "name": "iefms-functions",
+  "private": true,
+  "type": "module",
+  "main": "dist/src/functions/*.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "tsc && node_modules\\\\azure-functions-core-tools\\\\bin\\\\func.exe start --port 7072",
+    "escalate:once": "tsx src/run-once.ts",
+    "test": "tsx --test src/*.test.ts"
+  },
+  "dependencies": {
+    "@azure/functions": "^4.17.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "azure-functions-core-tools": "^4.17.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

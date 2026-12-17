@@ -1,1 +1,5 @@
 node_modules/
+dist/
+functions/local.settings.json
+functions/node_modules/azure-functions-core-tools/
+*.log
