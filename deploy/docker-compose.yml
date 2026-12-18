@@ -28,6 +28,10 @@ services:
     image: mcr.microsoft.com/azure-storage/azurite
     command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose --skipApiVersionCheck -l /data
     volumes: [azurite:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 10000 && nc -z 127.0.0.1 10001 && nc -z 127.0.0.1 10002"]
+      interval: 3s
+      retries: 40
 
   migrate:
     build: { context: .., dockerfile: migration/Dockerfile }
@@ -35,7 +39,7 @@ services:
     environment: { <<: [*db, *storage] }
     depends_on:
       postgres: { condition: service_healthy }
-      azurite: { condition: service_started }
+      azurite: { condition: service_healthy }
 
   api:
     build: ../api

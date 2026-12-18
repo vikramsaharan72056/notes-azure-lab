@@ -29,6 +29,10 @@ services:
     image: mcr.microsoft.com/azure-storage/azurite
     command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose --skipApiVersionCheck -l /data
     volumes: [azurite:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 10000 && nc -z 127.0.0.1 10001 && nc -z 127.0.0.1 10002"]
+      interval: 3s
+      retries: 40
     mem_limit: 256m
     restart: unless-stopped
     logging: *logging
@@ -40,7 +44,7 @@ services:
       AZURE_STORAGE_CONNECTION_STRING: *azurite
     depends_on:
       postgres: { condition: service_healthy }
-      azurite: { condition: service_started }
+      azurite: { condition: service_healthy }
     mem_limit: 768m
     logging: *logging
 
