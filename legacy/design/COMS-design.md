@@ -10,7 +10,7 @@ forms, views, agents and the ACL. That inventory is the "Discover" phase.
 
 | Form | Purpose | Fields |
 |---|---|---|
-| **Request** | Main document: one complaint or work request | Subject, RequestNo, RequestType *(Category before 2016)*, Priority *(number 1–3 before 2016, text after)*, Status, Location, Requester, Assignees *(multi-value)*, TargetDate *(text, typed dd/mm/yyyy)*, DocReaders *(Readers field)*, DocAuthors *(Authors field)*, Body *(rich text)*, attachments |
+| **Request** | Main document: one complaint or work request | Subject, RequestNo, RequestType *(Category before 2016)*, Priority *(number 1–3 before 2016, text after)*, Status, Location, Requester, Assignees *(multi-value)*, TargetDate *(text, typed dd/mm/yyyy)*, DocReaders *(Readers field)*, FinanceReaders *(second Readers field, filled on cost-related requests, otherwise empty)*, DocAuthors *(Authors field)*, Escalated / EscalatedOn *(written by the EscalateOverdue agent)*, Body *(rich text)*, attachments |
 | **Comment** | Response document under a Request | $REF *(parent UNID)*, From, Body *(rich text)* |
 | **Approval** | Response document under a Request | $REF, Approver, Decision, Cost |
 
@@ -29,24 +29,40 @@ Views become **SQL indexes + API list endpoints + UI pages** in the new system.
 
 ### `EscalateOverdue`: scheduled daily at 06:00
 See `EscalateOverdue.lss`. Finds open High-priority requests older than 7 days, sets `Escalated = "1"`
-and mails the requester's manager.
+and mails the requester's manager. Two things to notice when you rebuild it:
+- The `Escalated` flags it wrote are data too. If the migration drops them, the new Function escalates (and
+  e-mails managers about) every old overdue request again on its first run.
+- The agent has a bug: `priority` is not reset for each document, so a document without a Priority item is
+  judged with the previous document's priority. A rebuild should not copy that behaviour.
+- It runs with the signer's rights. Documents whose Readers fields do not name the server or the signer are
+  invisible to it and silently skipped (the classic reason to put `LocalDomainServers` in Readers fields).
 
 ### `OnSaveSetStatus`: runs when a document is saved
 If Status is empty, sets it to "Open". Stamps `LastEditor = @UserName`.
 
 ## Security (ACL + Readers/Authors)
 
+The ACL (access control list) is exported to `legacy/export/coms-acl.json`.
+
 | Entry | ACL level | Roles |
 |---|---|---|
 | `-Default-` | Author | none |
+| `Anonymous` | No Access | none |
+| `LocalDomainServers` (server group) | Manager | none |
 | `OpsTeam` (group) | Editor | none |
 | `FacilitiesTeam` (group) | Author | none |
 | `CN=John DSouza/OU=IT/O=Acme` | Manager | [Admin] |
-| `Anonymous` | No Access | none |
+| `CN=Meera Joshi/OU=Ops/O=Acme` | Reader | none |
 
-- **Readers field (DocReaders):** ONLY the listed names, groups and roles can see that document,
-  regardless of ACL. If a document has no Readers field, everyone with ACL access sees it.
-- **Authors field (DocAuthors):** an ACL "Author" can edit only documents where they are listed.
+- **Which entry applies:** an entry for the person's own name wins, even if it is lower than their groups.
+  Otherwise the highest of their groups' levels applies, otherwise `-Default-`. Meera Joshi is in OpsTeam
+  (Editor) but her own entry says Reader, so she is a Reader.
+- **Readers fields (DocReaders, FinanceReaders):** if a document has any non-empty Readers field, ONLY the names,
+  groups and roles listed in its Readers fields, plus those in its Authors fields, can see it. A high ACL level
+  does not help (not even Manager). All Readers fields of a document are combined; an empty one restricts nothing.
+  If a document has no non-empty Readers field, everyone with Reader access or above sees it.
+- **Authors field (DocAuthors):** an ACL Author can edit only documents where they are listed. Editors and above
+  edit everything they can see; Readers edit nothing, even if an Authors field names them.
 - Roles such as `[Admin]` are granted per ACL entry.
 
 Losing Readers-field security during a migration is the most serious migration bug: confidential

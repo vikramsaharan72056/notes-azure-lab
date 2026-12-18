@@ -8,6 +8,8 @@ COPY src ./src
 RUN npx tsc -p . && cp src/schema-phase2.sql dist/
 
 FROM node:24-alpine
+# Pick up security fixes published since the base image was built (CI scans every image with Trivy).
+RUN apk upgrade --no-cache
 ENV NODE_ENV=production PORT=4100
 WORKDIR /app
 COPY package.json package-lock.json ./

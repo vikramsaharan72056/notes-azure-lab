@@ -17,6 +17,10 @@
  *   7. Response hierarchy: Comment and Approval documents point to their parent with $REF.
  *   8. Notes date-times like 20140312T101500,00+0530 and a free-text date field typed by users (dd/mm/yyyy).
  *   9. Replication/save conflicts ($Conflict) and a few corrupt documents (missing Subject).
+ *  10. State written by an agent (Escalated / EscalatedOn from EscalateOverdue) that the new system must respect.
+ *  11. A second Readers field on some documents, and an EMPTY Readers field on others (it restricts nothing).
+ *  12. The database ACL as its own export (coms-acl.json), including a person whose own entry is lower than
+ *      their group's: in Notes the person's entry wins.
  *
  * It also writes a DELTA export (documents changed/added after the full export, plus deletions), which is
  * how you practise the cut-over: full load first, then a final delta while Notes is read-only.
@@ -109,22 +113,42 @@ function makeDocs(count: number, start: Date, end: Date, exported: Date) {
     const items: string[] = [];
     if (i % 97 !== 13) items.push(text('Subject', subject)); // a few corrupt docs without Subject
     items.push(text('RequestNo', `COMS-${created.getUTCFullYear()}-${pad(i + 1, 5)}`));
+    let high: boolean;
     if (old) {
       items.push(text('Category', pick(types)));
-      items.push(num('Priority', int(1, 3))); // 1 = high, 2 = medium, 3 = low
+      const p = int(1, 3);
+      items.push(num('Priority', p)); // 1 = high, 2 = medium, 3 = low
+      high = p === 1;
     } else {
       items.push(text('RequestType', pick(types)));
-      items.push(text('Priority', pick(['High', 'Medium', 'Low', 'high'])));
+      const p = pick(['High', 'Medium', 'Low', 'high']);
+      items.push(text('Priority', p));
+      high = p.toLowerCase() === 'high';
     }
-    items.push(text('Status', pick(statusVariants)));
+    const status = pick(statusVariants);
+    items.push(text('Status', status));
     if (rnd() > 0.1) items.push(text('Location', pick(locations)));
     items.push(text('Requester', canon(requester)));
     items.push(textlist('Assignees', assignees));
     items.push(text('TargetDate', typedDate(new Date(created.getTime() + int(2, 20) * 86400000))));
     // Security: readers = requester + team group + [Admin] role; authors = assignees + requester
     const team = pick(['OpsTeam', 'FacilitiesTeam']);
-    if (rnd() > 0.15) items.push(textlist('DocReaders', [canon(requester), team, '[Admin]'], " readers='true'"));
+    const restricted = rnd() > 0.15;
+    if (restricted) items.push(textlist('DocReaders', [canon(requester), team, '[Admin]'], " readers='true'"));
+    // A second Readers field on some documents (Finance sees cost-related requests); Notes combines all Readers
+    // fields. On some open documents the same field exists but is EMPTY, which restricts nothing.
+    if (restricted && i % 20 === 7) items.push(textlist('FinanceReaders', [canon(people[6])], " readers='true'"));
+    if (!restricted && i % 4 === 1) items.push(`<item name='FinanceReaders' readers='true'><text/></item>`);
     items.push(textlist('DocAuthors', [...assignees, canon(requester)], " authors='true'"));
+    // What the EscalateOverdue agent (daily, 06:00 IST = 00:30 UTC) already did: open High requests are flagged
+    // on the first run more than 7 days after they were created, if that run happened before the export.
+    const dueAt = new Date(created.getTime() + 7 * 86400000);
+    const agentRun = new Date(Date.UTC(dueAt.getUTCFullYear(), dueAt.getUTCMonth(), dueAt.getUTCDate(), 0, 30));
+    if (agentRun <= dueAt) agentRun.setUTCDate(agentRun.getUTCDate() + 1);
+    if (high && status.toLowerCase() === 'open' && agentRun <= exported) {
+      items.push(text('Escalated', '1'));
+      items.push(date('EscalatedOn', agentRun));
+    }
     const link = docs.length && rnd() > 0.7 ? docs[int(0, docs.length - 1)] : undefined;
     items.push(richBody(subject, link ? { unid: link.unid, title: 'Earlier request' } : undefined));
     if (rnd() > 0.6) {
@@ -186,6 +210,22 @@ writeFileSync(join(out, 'coms-delta-deletions.json'), JSON.stringify({ deletedUn
 
 // ---------- the directory export (names.nsf) and groups ----------
 writeFileSync(join(out, 'names.json'), JSON.stringify({ people: people.map((p) => ({ notesName: canon(p), email: p.email, ou: p.ou })), groups }, null, 2));
+
+// ---------- the database ACL (File > Application > Access Control in the Notes client) ----------
+// Meera Joshi is in OpsTeam (Editor) but has her own entry at Reader: in Notes the person's own entry wins.
+const acl = {
+  database: 'apps\\coms.nsf',
+  entries: [
+    { name: '-Default-', type: 'default', level: 'Author', roles: [] },
+    { name: 'Anonymous', type: 'person', level: 'No Access', roles: [] },
+    { name: 'LocalDomainServers', type: 'serverGroup', level: 'Manager', roles: [] },
+    { name: 'OpsTeam', type: 'group', level: 'Editor', roles: [] },
+    { name: 'FacilitiesTeam', type: 'group', level: 'Author', roles: [] },
+    { name: 'CN=John DSouza/OU=IT/O=Acme', type: 'person', level: 'Manager', roles: ['[Admin]'] },
+    { name: 'CN=Meera Joshi/OU=Ops/O=Acme', type: 'person', level: 'Reader', roles: [] },
+  ],
+};
+writeFileSync(join(out, 'coms-acl.json'), JSON.stringify(acl, null, 2));
 
 const counts = full.reduce<Record<string, number>>((m, d) => ((m[d.form] = (m[d.form] || 0) + 1), m), {});
 const sha = createHash('sha256').update(wrap(full, 'x')).digest('hex').slice(0, 12);

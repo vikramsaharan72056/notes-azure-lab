@@ -8,11 +8,12 @@ output "api_internal_fqdn" {
 }
 
 output "postgres_fqdn" {
-  value = azurerm_postgresql_flexible_server.main.fqdn
+  description = "Resolves to a private address, and only inside the virtual network"
+  value       = azurerm_postgresql_flexible_server.main.fqdn
 }
 
 output "function_app_name" {
-  value = azurerm_linux_function_app.escalate.name
+  value = azurerm_function_app_flex_consumption.escalate.name
 }
 
 output "migrate_job_name" {

@@ -21,7 +21,7 @@ before(async () => {
   await migrateSchema();
   server = createApp().listen(0);
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  for (const [k, email] of Object.entries({ fatima: 'fatima.khan@acme.example', john: 'john.dsouza@acme.example', priya: 'priya.nair@acme.example', ravi: 'ravi.kumar@acme.example' })) {
+  for (const [k, email] of Object.entries({ fatima: 'fatima.khan@acme.example', john: 'john.dsouza@acme.example', priya: 'priya.nair@acme.example', ravi: 'ravi.kumar@acme.example', meera: 'meera.joshi@acme.example' })) {
     tokens[k] = (await devToken(email))!;
   }
 });
@@ -75,6 +75,22 @@ test('OpsTeam (ACL Editor) edits any request it can read', async () => {
   const ravi = await uid('Ravi Kumar');
   const r = await one(`SELECT id FROM requests r WHERE deleted_at IS NULL AND can_read($1, r.id) AND NOT EXISTS (SELECT 1 FROM document_access a WHERE a.request_id = r.id AND a.access = 'edit' AND a.principal = $1::text) LIMIT 1`, [ravi]);
   assert.equal((await (await call('ravi', `/api/requests/${r.id}`)).json()).can_edit, true);
+});
+
+test("ACL: a person's own entry wins over their group (Meera: OpsTeam is Editor, her own entry is Reader)", async () => {
+  const me = await (await call('meera', '/api/me')).json();
+  assert.equal(me.aclLevel, 2);
+  const meera = await uid('Meera Joshi');
+  // Even a request whose Authors field names her: a Reader cannot edit in Notes, so not here either.
+  const r = await one(`SELECT r.id FROM requests r JOIN document_access a ON a.request_id = r.id AND a.access = 'edit' AND a.principal = $1::text WHERE r.deleted_at IS NULL LIMIT 1`, [meera]);
+  assert.ok(r, 'fixture: a request whose Authors field names Meera');
+  assert.equal((await call('meera', `/api/requests/${r.id}`)).status, 200);
+  assert.equal((await call('meera', `/api/requests/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'closed' }) })).status, 403);
+});
+
+test('odd paging values are clamped, not passed to SQL', async () => {
+  assert.equal((await call('john', '/api/requests?limit=-5&offset=-1')).status, 200);
+  assert.equal((await call('john', '/api/requests?limit=abc')).status, 200);
 });
 
 test('"My Requests" view returns only the caller\'s requests', async () => {

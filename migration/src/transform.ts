@@ -3,7 +3,7 @@
  * No database or network here, so every rule can be unit-tested (see transform.test.ts).
  * Each function returns the value AND the issues it found; issues are stored, never silently dropped.
  */
-import { NotesDoc, val } from './dxl.js';
+import { NotesDoc, namesIn, val } from './dxl.js';
 
 export type Severity = 'error' | 'warning' | 'info';
 export interface Issue {
@@ -102,6 +102,9 @@ export interface RequestRow {
   body_html: string;
   readers: Principal[];
   authors: Principal[];
+  /** The EscalateOverdue agent's flag. Carried over so the new Function does not escalate the same request again. */
+  escalated: boolean;
+  escalated_at: string | null;
   created_at: string;
   modified_at: string;
 }
@@ -123,8 +126,12 @@ export function toRequest(doc: NotesDoc): { row: RequestRow; issues: Issue[] } {
   note(priority.issue);
   const target = typedDate(val(doc, 'TargetDate'));
   note(target.issue);
-  const readersItem = [...doc.items.values()].find((i) => i.readers);
-  const authorsItem = [...doc.items.values()].find((i) => i.authors);
+  // All Readers items together (Notes combines them); a Readers item with no names restricts nothing.
+  const readers = namesIn(doc, 'readers');
+  const emptyReaders = [...doc.items.values()].filter((i) => i.readers && !i.values.some((v) => v.trim()));
+  for (const i of emptyReaders) note({ severity: 'info', code: 'EMPTY_READERS_FIELD', detail: `${i.name} is empty: it does not restrict the document` });
+  const escalated = val(doc, 'Escalated') === '1';
+  const escalatedOn = val(doc, 'EscalatedOn');
 
   return {
     row: {
@@ -139,8 +146,10 @@ export function toRequest(doc: NotesDoc): { row: RequestRow; issues: Issue[] } {
       assignees: doc.items.get('Assignees')?.values ?? [],
       target_date: target.value,
       body_html: richTextToHtml(doc.items.get('Body')?.richXml),
-      readers: (readersItem?.values ?? []).map(principalOf),
-      authors: (authorsItem?.values ?? []).map(principalOf),
+      readers: readers.map(principalOf),
+      authors: namesIn(doc, 'authors').map(principalOf),
+      escalated,
+      escalated_at: escalated && escalatedOn ? notesDateToIso(escalatedOn) : null,
       created_at: notesDateToIso(doc.created),
       modified_at: notesDateToIso(doc.modified),
     },

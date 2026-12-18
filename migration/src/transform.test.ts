@@ -1,7 +1,43 @@
 // Unit tests for the transform rules. Run: npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalisePriority, normaliseStatus, notesDateToIso, principalOf, richTextToHtml, typedDate } from './transform.js';
+import { normalisePriority, normaliseStatus, notesDateToIso, principalOf, richTextToHtml, toRequest, typedDate } from './transform.js';
+import type { NotesDoc, NotesItem } from './dxl.js';
+
+/** A Request document with the given items (only what a test needs). */
+const requestDoc = (...items: NotesItem[]): NotesDoc => ({
+  unid: 'ABCDEF0123456789ABCDEF0123456789',
+  form: 'Request',
+  created: '20190102T090000,00+0530',
+  modified: '20190102T090000,00+0530',
+  items: new Map([{ name: 'Subject', kind: 'text', values: ['AC not cooling'] } as NotesItem, ...items].map((i) => [i.name, i])),
+  files: [],
+});
+
+test('several Readers fields are combined, as Notes does', () => {
+  const { row } = toRequest(
+    requestDoc(
+      { name: 'DocReaders', kind: 'textlist', values: ['CN=Ravi Kumar/OU=Ops/O=Acme', 'OpsTeam'], readers: true },
+      { name: 'FinanceReaders', kind: 'textlist', values: ['CN=Suresh Iyer/OU=Finance/O=Acme', 'OpsTeam'], readers: true },
+    ),
+  );
+  assert.deepEqual(row.readers.map((p) => (p.type === 'user' ? p.notesName : p.name)).sort(), ['CN=Ravi Kumar/OU=Ops/O=Acme', 'CN=Suresh Iyer/OU=Finance/O=Acme', 'OpsTeam']);
+});
+
+test('an empty Readers field restricts nothing (and is reported)', () => {
+  const { row, issues } = toRequest(requestDoc({ name: 'DocReaders', kind: 'text', values: [''], readers: true }));
+  assert.equal(row.readers.length, 0);
+  assert.ok(issues.some((i) => i.code === 'EMPTY_READERS_FIELD'));
+});
+
+test("the agent's Escalated flag is carried over, so the Function will not escalate again", () => {
+  const { row } = toRequest(
+    requestDoc({ name: 'Escalated', kind: 'text', values: ['1'] }, { name: 'EscalatedOn', kind: 'datetime', values: ['20190110T060000,00+0530'] }),
+  );
+  assert.equal(row.escalated, true);
+  assert.equal(row.escalated_at, '2019-01-10T00:30:00.000Z');
+  assert.equal(toRequest(requestDoc()).row.escalated, false);
+});
 
 test('Notes date-time with +0530 becomes UTC', () => {
   assert.equal(notesDateToIso('20140312T101500,00+0530'), '2014-03-12T04:45:00.000Z');

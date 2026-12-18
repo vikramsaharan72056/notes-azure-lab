@@ -7,7 +7,10 @@
  * transaction, so an escalation is never recorded without its notification or the other way round.
  *
  * Differences from the agent, on purpose:
- *  - Priority is already normalised by the migration (no number-vs-text check needed any more).
+ *  - Priority is already normalised by the migration (no number-vs-text check needed any more). The agent also
+ *    kept the previous document's priority when a document had none (its variable was never reset); here every
+ *    row is judged on its own values.
+ *  - Requests the agent already escalated arrive with escalated = true (migrated), so they are not escalated twice.
  *  - "Older than 7 days" is computed in UTC from created_at (the agent used the server's local "Today").
  *  - The manager comes from the requester's department, not a hard-coded name (the agent's GetManager stub).
  */

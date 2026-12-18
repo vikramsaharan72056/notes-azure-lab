@@ -7,6 +7,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { BlobServiceClient } from '@azure/storage-blob';
 import client from 'prom-client';
+import type pg from 'pg';
 import { pool } from './db.js';
 import { authMode, devToken, requireAuth } from './auth.js';
 
@@ -30,6 +31,22 @@ const VIEWS: Record<string, string> = {
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 const wrap = (h: Handler) => (req: Request, res: Response, next: NextFunction) => h(req, res).catch(next);
+
+/** A change and its audit_log row are saved together or not at all. */
+async function inTransaction<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const result = await fn(c);
+    await c.query('COMMIT');
+    return result;
+  } catch (e) {
+    await c.query('ROLLBACK');
+    throw e;
+  } finally {
+    c.release();
+  }
+}
 
 export function createApp() {
   const app = express();
@@ -83,8 +100,8 @@ export function createApp() {
       params.push(`%${String(req.query.q)}%`);
       where.push(`(r.subject ILIKE $${params.length} OR r.request_no ILIKE $${params.length})`);
     }
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const limit = Math.min(Math.max(Math.trunc(Number(req.query.limit)) || 50, 1), 200);
+    const offset = Math.max(Math.trunc(Number(req.query.offset)) || 0, 0);
     const rows = (
       await pool.query(
         `SELECT r.id, r.request_no, r.subject, r.status, r.priority, r.request_type, r.location, r.created_at, r.escalated, r.restricted,
@@ -130,7 +147,9 @@ export function createApp() {
     ).rows[0];
     if (!a) return res.status(404).json({ error: 'Not found' });
     const dl = await container.getBlobClient(a.blob_path).download();
-    res.setHeader('Content-Disposition', `attachment; filename="${a.file_name.replace(/"/g, '')}"`);
+    // ASCII fallback plus the UTF-8 form (RFC 6266 / 5987), so names with non-English characters survive.
+    const ascii = a.file_name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(a.file_name)}`);
     res.setHeader('Content-Type', 'application/octet-stream');
     dl.readableStreamBody!.pipe(res);
   }));
@@ -144,11 +163,14 @@ export function createApp() {
     if (!access.r) return res.status(404).json({ error: 'Not found' });
     if (!access.e) {
       forbidden.inc({ rule: 'edit' });
-      return res.status(403).json({ error: 'You can read this request but not edit it (not in its Authors field)' });
+      return res.status(403).json({ error: 'You can read this request but not edit it (your ACL level or its Authors field does not allow it)' });
     }
-    const before = (await pool.query('SELECT status FROM requests WHERE id = $1', [req.params.id])).rows[0];
-    await pool.query('UPDATE requests SET status = $1, modified_at = now(), escalated = CASE WHEN $1 = $3 THEN escalated ELSE false END WHERE id = $2', [status, req.params.id, 'open']);
-    await pool.query(`INSERT INTO audit_log (user_id, request_id, action, detail) VALUES ($1, $2, 'status', $3)`, [uid, req.params.id, { from: before.status, to: status }]);
+    await inTransaction(async (c) => {
+      // FOR UPDATE: two people changing the same request at once are applied one after the other, each audited.
+      const before = (await c.query('SELECT status FROM requests WHERE id = $1 FOR UPDATE', [req.params.id])).rows[0];
+      await c.query('UPDATE requests SET status = $1, modified_at = now(), escalated = CASE WHEN $1 = $3 THEN escalated ELSE false END WHERE id = $2', [status, req.params.id, 'open']);
+      await c.query(`INSERT INTO audit_log (user_id, request_id, action, detail) VALUES ($1, $2, 'status', $3)`, [uid, req.params.id, { from: before.status, to: status }]);
+    });
     res.json({ ok: true, status });
   }));
 
@@ -161,9 +183,12 @@ export function createApp() {
     if (!ok) return res.status(404).json({ error: 'Not found' });
     // Plain text from users is escaped before it is stored as HTML.
     const html = `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
-    const c = (await pool.query('INSERT INTO comments (request_id, author_id, body_html, created_at) VALUES ($1,$2,$3, now()) RETURNING id, created_at', [req.params.id, uid, html])).rows[0];
-    await pool.query(`INSERT INTO audit_log (user_id, request_id, action) VALUES ($1, $2, 'comment')`, [uid, req.params.id]);
-    res.status(201).json(c);
+    const comment = await inTransaction(async (c) => {
+      const row = (await c.query('INSERT INTO comments (request_id, author_id, body_html, created_at) VALUES ($1,$2,$3, now()) RETURNING id, created_at', [req.params.id, uid, html])).rows[0];
+      await c.query(`INSERT INTO audit_log (user_id, request_id, action) VALUES ($1, $2, 'comment')`, [uid, req.params.id]);
+      return row;
+    });
+    res.status(201).json(comment);
   }));
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {

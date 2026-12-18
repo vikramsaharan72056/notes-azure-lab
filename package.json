@@ -10,6 +10,7 @@
     "migrate": "tsx migration/src/run.ts full",
     "migrate:delta": "tsx migration/src/run.ts delta",
     "validate": "tsx migration/src/validate.ts",
+    "link-entra": "tsx migration/src/link-entra.ts",
     "test": "tsx --test migration/src/*.test.ts"
   },
   "devDependencies": {

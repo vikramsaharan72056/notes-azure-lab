@@ -15,11 +15,12 @@ spec:
     spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000 }
       initContainers:
-        # Start only after the migration has loaded the data (a finished run in migration_runs).
-        - name: wait-for-migration
+        # Start only when the LATEST validation run passed. A finished load is not enough: a load that failed
+        # validation must not be served to users.
+        - name: wait-for-validation
           image: postgres:16
           envFrom: [{ secretRef: { name: iefms-secrets } }]
-          command: ["sh", "-c", "until psql \"$DATABASE_URL\" -tAc \"SELECT 1 FROM migration_runs WHERE finished_at IS NOT NULL LIMIT 1\" 2>/dev/null | grep -q 1; do echo waiting for migration; sleep 3; done"]
+          command: ["sh", "-c", "until psql \"$DATABASE_URL\" -tAc \"SELECT passed FROM validation_runs ORDER BY id DESC LIMIT 1\" 2>/dev/null | grep -q t; do echo waiting for a passed validation; sleep 3; done"]
           securityContext: { runAsUser: 999 }
       containers:
         - name: api

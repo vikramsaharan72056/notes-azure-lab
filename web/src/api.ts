@@ -1,7 +1,10 @@
-// Thin API client. In Azure the token would come from MSAL (Entra ID sign-in); locally from /dev/token.
+// Thin API client. The access token comes from a provider: Microsoft Entra ID (MSAL, see auth.ts) in Azure,
+// or the development sign-in (/dev/token, kept in sessionStorage) locally.
 const KEY = 'iefms-token';
 export const getToken = () => sessionStorage.getItem(KEY);
 export const setToken = (t: string | null) => (t ? sessionStorage.setItem(KEY, t) : sessionStorage.removeItem(KEY));
+let tokenProvider: () => Promise<string | null> = async () => getToken();
+export const setTokenProvider = (p: () => Promise<string | null>) => (tokenProvider = p);
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -9,10 +12,15 @@ export class ApiError extends Error {
   }
 }
 
+async function authHeader(): Promise<Record<string, string>> {
+  const token = await tokenProvider();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}), ...(init.headers || {}) },
+    headers: { 'content-type': 'application/json', ...(await authHeader()), ...(init.headers || {}) },
   });
   if (res.status === 401) setToken(null);
   if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error || res.statusText);
@@ -21,7 +29,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 /** Attachments need the token too, so they are fetched and saved instead of opened as plain links. */
 export async function download(id: string, fileName: string) {
-  const res = await fetch(`/api/attachments/${id}`, { headers: { authorization: `Bearer ${getToken()}` } });
+  const res = await fetch(`/api/attachments/${id}`, { headers: await authHeader() });
   if (!res.ok) throw new ApiError(res.status, 'Download failed');
   const url = URL.createObjectURL(await res.blob());
   const a = Object.assign(document.createElement('a'), { href: url, download: fileName });

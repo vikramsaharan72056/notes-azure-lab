@@ -65,6 +65,7 @@ jobs:
         run: npm test --prefix functions
       - name: Type checks and builds
         run: |
+          npx tsc -p .
           (cd api && npx tsc -p . --noEmit)
           (cd functions && npx tsc -p .)
           npm run build --prefix web
@@ -103,6 +104,15 @@ jobs:
           docker build $L -t iefms/functions:local functions
           docker build $L -t iefms/migrate:local -f migration/Dockerfile .
 
+      - name: Scan images for known vulnerabilities (report only, not blocking yet)
+        run: |
+          for i in api web functions migrate; do
+            echo "::group::iefms/$i"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+              image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 iefms/$i:local
+            echo "::endgroup::"
+          done
+
       - name: Create kind cluster
         uses: helm/kind-action@v1
         with:
@@ -124,6 +134,15 @@ jobs:
           fatima=$(count fatima.khan@acme.example); john=$(count john.dsouza@acme.example)
           echo "Fatima (HR, no team) sees $fatima, John ([Admin]) sees $john"
           test "$fatima" -lt "$john"
+          # A request John can open and Fatima cannot must answer 404 to her (not 403: that would confirm it exists).
+          ids() { curl -sf -H "authorization: Bearer $(token $1)" 'http://localhost:8096/api/requests?limit=200' | jq -r '.items[].id' | sort; }
+          hidden=$(comm -23 <(ids john.dsouza@acme.example) <(ids fatima.khan@acme.example) | sed -n 1p)
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $(token fatima.khan@acme.example)" "http://localhost:8096/api/requests/$hidden")
+          echo "Fatima opening hidden request $hidden: HTTP $status"
+          test "$status" = 404
+          # The browser config and security headers come from the web container.
+          curl -sf http://localhost:8096/config.json | jq -e '.authMode == "dev"'
+          curl -sI http://localhost:8096/ | grep -i '^content-security-policy:'
 
       - name: Diagnostics
         if: failure()

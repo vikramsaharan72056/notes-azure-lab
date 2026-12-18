@@ -3,3 +3,8 @@ prefix      = "iefms"
 environment = "dev"
 location    = "centralindia"
 image_tag   = "latest"
+
+# From the two Entra ID app registrations (see variables.tf)
+entra_api_audience  = "00000000-0000-0000-0000-000000000000" # API: Application (client) ID
+entra_api_scope     = "api://00000000-0000-0000-0000-000000000000/access_as_user"
+entra_web_client_id = "11111111-1111-1111-1111-111111111111" # web (SPA): Application (client) ID

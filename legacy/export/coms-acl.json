@@ -1,0 +1,49 @@
+{
+  "database": "apps\\coms.nsf",
+  "entries": [
+    {
+      "name": "-Default-",
+      "type": "default",
+      "level": "Author",
+      "roles": []
+    },
+    {
+      "name": "Anonymous",
+      "type": "person",
+      "level": "No Access",
+      "roles": []
+    },
+    {
+      "name": "LocalDomainServers",
+      "type": "serverGroup",
+      "level": "Manager",
+      "roles": []
+    },
+    {
+      "name": "OpsTeam",
+      "type": "group",
+      "level": "Editor",
+      "roles": []
+    },
+    {
+      "name": "FacilitiesTeam",
+      "type": "group",
+      "level": "Author",
+      "roles": []
+    },
+    {
+      "name": "CN=John DSouza/OU=IT/O=Acme",
+      "type": "person",
+      "level": "Manager",
+      "roles": [
+        "[Admin]"
+      ]
+    },
+    {
+      "name": "CN=Meera Joshi/OU=Ops/O=Acme",
+      "type": "person",
+      "level": "Reader",
+      "roles": []
+    }
+  ]
+}

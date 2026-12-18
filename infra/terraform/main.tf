@@ -1,13 +1,15 @@
 # IEFMS on Azure: everything the local stack stands in for.
 #
 #   local stand-in            Azure resource here
-#   postgres container    ->  Azure Database for PostgreSQL Flexible Server
+#   postgres container    ->  Azure Database for PostgreSQL Flexible Server, PRIVATE (inside the virtual network)
 #   azurite               ->  Storage account + blob container for attachments
-#   api / web containers  ->  Azure Container Apps (web public, api internal)
+#   api / web containers  ->  Azure Container Apps in the virtual network (web public, api internal)
 #   migrate job           ->  Container Apps Job (manual trigger, run per rehearsal / cut-over)
-#   functions container   ->  Azure Functions (Linux, Node 22) with Key Vault references
+#   functions container   ->  Azure Functions, Flex Consumption plan (Linux, Node 22), virtual network integration
 #   Prometheus / logs     ->  Log Analytics workspace (+ Azure Monitor managed Prometheus if wanted)
-#   .env / k8s Secret     ->  Key Vault, read through a user-assigned managed identity
+#   .env / k8s Secret     ->  Key Vault, read through managed identities (no passwords in configuration)
+#
+# Validated with `terraform validate` in CI. It has not been applied to a subscription.
 
 locals {
   name = "${var.prefix}-${var.environment}"
@@ -57,6 +59,75 @@ resource "azurerm_application_insights" "main" {
   workspace_id        = azurerm_log_analytics_workspace.main.id
   application_type    = "Node.JS"
   tags                = local.tags
+}
+
+# ---------- network: the database has no public endpoint; only services inside this network reach it ----------
+resource "azurerm_virtual_network" "main" {
+  name                = "vnet-${local.name}"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+  address_space       = [var.vnet_cidr]
+  tags                = local.tags
+}
+
+# Container Apps environment (workload profiles environment: a /27 or larger, delegated to Microsoft.App).
+resource "azurerm_subnet" "apps" {
+  name                 = "snet-apps"
+  resource_group_name  = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes     = [cidrsubnet(var.vnet_cidr, 7, 0)] # /23 when the network is a /16
+  delegation {
+    name = "container-apps"
+    service_delegation {
+      name    = "Microsoft.App/environments"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+    }
+  }
+}
+
+# PostgreSQL Flexible Server is injected into its own delegated subnet.
+resource "azurerm_subnet" "postgres" {
+  name                 = "snet-postgres"
+  resource_group_name  = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes     = [cidrsubnet(var.vnet_cidr, 8, 2)] # /24
+  delegation {
+    name = "postgres"
+    service_delegation {
+      name    = "Microsoft.DBforPostgreSQL/flexibleServers"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+    }
+  }
+}
+
+# The Flex Consumption function app sends its outbound traffic through this subnet (virtual network integration).
+resource "azurerm_subnet" "functions" {
+  name                 = "snet-functions"
+  resource_group_name  = azurerm_resource_group.main.name
+  virtual_network_name = azurerm_virtual_network.main.name
+  address_prefixes     = [cidrsubnet(var.vnet_cidr, 10, 12)] # /26
+  delegation {
+    name = "functions"
+    service_delegation {
+      name    = "Microsoft.App/environments"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+    }
+  }
+}
+
+# Private DNS: the server's name resolves to its private address, inside the network only.
+resource "azurerm_private_dns_zone" "postgres" {
+  name                = "${local.name}.private.postgres.database.azure.com"
+  resource_group_name = azurerm_resource_group.main.name
+  tags                = local.tags
+}
+
+resource "azurerm_private_dns_zone_virtual_network_link" "postgres" {
+  name                  = "link-${local.name}"
+  private_dns_zone_name = azurerm_private_dns_zone.postgres.name
+  resource_group_name   = azurerm_resource_group.main.name
+  virtual_network_id    = azurerm_virtual_network.main.id
+  tags                  = local.tags
 }
 
 # ---------- identity + secrets ----------
@@ -115,26 +186,24 @@ resource "azurerm_key_vault_secret" "jwt" {
 
 # ---------- data ----------
 resource "azurerm_postgresql_flexible_server" "main" {
-  name                          = "psql-${local.name}-${random_string.suffix.result}"
-  location                      = azurerm_resource_group.main.location
-  resource_group_name           = azurerm_resource_group.main.name
-  version                       = "16"
-  sku_name                      = var.postgres_sku
-  storage_mb                    = 32768
-  backup_retention_days         = 7
-  administrator_login           = var.postgres_admin
-  administrator_password        = random_password.postgres.result
-  public_network_access_enabled = true # tightened by the firewall rule below; use VNet integration for production
+  name                   = "psql-${local.name}-${random_string.suffix.result}"
+  location               = azurerm_resource_group.main.location
+  resource_group_name    = azurerm_resource_group.main.name
+  version                = "16"
+  sku_name               = var.postgres_sku
+  storage_mb             = 32768
+  backup_retention_days  = 7
+  administrator_login    = var.postgres_admin
+  administrator_password = random_password.postgres.result
+  # Private access (virtual network integration): no public endpoint at all, so no firewall rules. The often-seen
+  # "allow Azure services" rule (0.0.0.0) would let in traffic from ANY Azure customer's resources, not just ours.
+  public_network_access_enabled = false
+  delegated_subnet_id           = azurerm_subnet.postgres.id
+  private_dns_zone_id           = azurerm_private_dns_zone.postgres.id
   zone                          = "1"
   tags                          = local.tags
-}
 
-# 0.0.0.0 - 0.0.0.0 is Azure's special rule: "allow Azure services", not the whole internet.
-resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
-  name             = "allow-azure-services"
-  server_id        = azurerm_postgresql_flexible_server.main.id
-  start_ip_address = "0.0.0.0"
-  end_ip_address   = "0.0.0.0"
+  depends_on = [azurerm_private_dns_zone_virtual_network_link.postgres]
 }
 
 resource "azurerm_postgresql_flexible_server_database" "iefms" {
@@ -174,7 +243,14 @@ resource "azurerm_container_app_environment" "main" {
   location                   = azurerm_resource_group.main.location
   resource_group_name        = azurerm_resource_group.main.name
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+  infrastructure_subnet_id   = azurerm_subnet.apps.id # inside the network, so the apps reach the private database
   tags                       = local.tags
+
+  # Workload profiles environment with the serverless "Consumption" profile (pay per use, scale to zero).
+  workload_profile {
+    name                  = "Consumption"
+    workload_profile_type = "Consumption"
+  }
 }
 
 resource "azurerm_container_app" "api" {
@@ -182,6 +258,7 @@ resource "azurerm_container_app" "api" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = local.tags
 
   identity {
@@ -266,6 +343,7 @@ resource "azurerm_container_app" "web" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = local.tags
 
   ingress {
@@ -291,6 +369,23 @@ resource "azurerm_container_app" "web" {
         name  = "API_UPSTREAM"
         value = "https://${azurerm_container_app.api.ingress[0].fqdn}"
       }
+      # Microsoft Entra ID sign-in in the browser (MSAL); written into /config.json by the container.
+      env {
+        name  = "WEB_AUTH_MODE"
+        value = "entra"
+      }
+      env {
+        name  = "ENTRA_CLIENT_ID"
+        value = var.entra_web_client_id
+      }
+      env {
+        name  = "ENTRA_TENANT_ID"
+        value = data.azurerm_client_config.current.tenant_id
+      }
+      env {
+        name  = "ENTRA_API_SCOPE"
+        value = var.entra_api_scope
+      }
     }
   }
 }
@@ -300,8 +395,9 @@ resource "azurerm_container_app_job" "migrate" {
   location                     = azurerm_resource_group.main.location
   resource_group_name          = azurerm_resource_group.main.name
   container_app_environment_id = azurerm_container_app_environment.main.id
+  workload_profile_name        = "Consumption"
   replica_timeout_in_seconds   = 3600
-  replica_retry_limit          = 0 # a failed validation must stop the cut-over, not retry it
+  replica_retry_limit          = 0 # a failed validation must stop the cut-over and be looked at, not retried
   tags                         = local.tags
 
   manual_trigger_config {
@@ -356,43 +452,70 @@ resource "azurerm_storage_account" "functions" {
   tags                     = local.tags
 }
 
+# The deployment package lives in a private blob container; the app reads it with its managed identity.
+resource "azurerm_storage_container" "functions_package" {
+  name                  = "app-package"
+  storage_account_id    = azurerm_storage_account.functions.id
+  container_access_type = "private"
+}
+
+resource "azurerm_role_assignment" "functions_storage" {
+  scope                = azurerm_storage_account.functions.id
+  role_definition_name = "Storage Blob Data Owner"
+  principal_id         = azurerm_user_assigned_identity.app.principal_id
+}
+
+# Flex Consumption: pay per execution like the classic Consumption plan (which Microsoft retires for Linux on
+# 30 September 2028), plus virtual network integration, which this app needs to reach the private database.
 resource "azurerm_service_plan" "functions" {
   name                = "asp-${local.name}-fn"
   location            = azurerm_resource_group.main.location
   resource_group_name = azurerm_resource_group.main.name
   os_type             = "Linux"
-  sku_name            = "Y1" # consumption: pay per execution; a daily timer costs almost nothing
+  sku_name            = "FC1"
   tags                = local.tags
 }
 
-resource "azurerm_linux_function_app" "escalate" {
-  name                            = "func-${local.name}-${random_string.suffix.result}"
-  location                        = azurerm_resource_group.main.location
-  resource_group_name             = azurerm_resource_group.main.name
-  service_plan_id                 = azurerm_service_plan.functions.id
-  storage_account_name            = azurerm_storage_account.functions.name
-  storage_account_access_key      = azurerm_storage_account.functions.primary_access_key
-  https_only                      = true
-  key_vault_reference_identity_id = azurerm_user_assigned_identity.app.id
-  tags                            = local.tags
+resource "azurerm_function_app_flex_consumption" "escalate" {
+  name                              = "func-${local.name}-${random_string.suffix.result}"
+  location                          = azurerm_resource_group.main.location
+  resource_group_name               = azurerm_resource_group.main.name
+  service_plan_id                   = azurerm_service_plan.functions.id
+  storage_container_type            = "blobContainer"
+  storage_container_endpoint        = "${azurerm_storage_account.functions.primary_blob_endpoint}${azurerm_storage_container.functions_package.name}"
+  storage_authentication_type       = "UserAssignedIdentity"
+  storage_user_assigned_identity_id = azurerm_user_assigned_identity.app.id
+  runtime_name                      = "node"
+  runtime_version                   = "22"
+  instance_memory_in_mb             = 2048
+  maximum_instance_count            = 40
+  virtual_network_subnet_id         = azurerm_subnet.functions.id
+  https_only                        = true
+  tags                              = local.tags
 
+  # The system-assigned identity resolves the Key Vault reference below (granted in functions_key_vault).
   identity {
-    type         = "UserAssigned"
+    type         = "SystemAssigned, UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.app.id]
   }
 
   site_config {
-    application_stack {
-      node_version = "22"
-    }
     application_insights_connection_string = azurerm_application_insights.main.connection_string
   }
 
   app_settings = {
     # Key Vault reference: the platform resolves it with the managed identity; the secret never sits in app settings.
-    # Timers on Linux consumption run in UTC (WEBSITE_TIME_ZONE is not supported there): "0 30 0 * * *" = 06:00 IST.
+    # Timers on Linux plans run in UTC (WEBSITE_TIME_ZONE is not supported there): "0 30 0 * * *" = 06:00 IST.
     DATABASE_URL = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.database_url.versionless_id})"
   }
 
-  depends_on = [azurerm_role_assignment.kv_app]
+  depends_on = [azurerm_role_assignment.functions_storage]
+}
+
+# Created after the app (it needs the app's identity). The platform retries Key Vault references, so the first
+# start may show the setting as unresolved for a few minutes.
+resource "azurerm_role_assignment" "functions_key_vault" {
+  scope                = azurerm_key_vault.main.id
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_function_app_flex_consumption.escalate.identity[0].principal_id
 }

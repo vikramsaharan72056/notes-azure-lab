@@ -1,35 +1,9 @@
 -- Phase 2 additions to the IEFMS schema (idempotent; applied when the API starts).
+-- The migration (migration/src/schema.sql) owns the migrated security model: the ACL table, acl_level() and
+-- can_read(). The API adds what only the new application needs.
 
 -- New records created in IEFMS have no Notes UNID: the legacy key becomes optional.
 ALTER TABLE comments ALTER COLUMN notes_unid DROP NOT NULL;
-
--- Columns the EscalateOverdue agent used to write (now written by the Azure Function).
-ALTER TABLE requests ADD COLUMN IF NOT EXISTS escalated boolean NOT NULL DEFAULT false;
-ALTER TABLE requests ADD COLUMN IF NOT EXISTS escalated_at timestamptz;
-CREATE INDEX IF NOT EXISTS requests_escalated_idx ON requests (escalated) WHERE escalated;   -- the "Open Escalations" view
-
--- The COMS ACL, as data. Levels follow Notes: 0 no access, 2 reader, 3 author, 4 editor, 6 manager.
-CREATE TABLE IF NOT EXISTS acl_entries (
-  principal_type text NOT NULL CHECK (principal_type IN ('default', 'user', 'group')),
-  principal      text NOT NULL,
-  level          int  NOT NULL,
-  PRIMARY KEY (principal_type, principal)
-);
-INSERT INTO acl_entries VALUES
-  ('default', '-Default-', 3),
-  ('group', 'OpsTeam', 4),
-  ('group', 'FacilitiesTeam', 3),
-  ('user', 'CN=John DSouza/OU=IT/O=Acme', 6)
-ON CONFLICT DO NOTHING;
-
--- A user's effective ACL level = the highest of -Default-, their own entry and their groups' entries.
-CREATE OR REPLACE FUNCTION acl_level(p_user uuid) RETURNS int LANGUAGE sql STABLE AS $$
-  SELECT coalesce(max(level), 0) FROM (
-    SELECT level FROM acl_entries WHERE principal_type = 'default'
-    UNION ALL SELECT a.level FROM acl_entries a JOIN users u ON a.principal_type = 'user' AND a.principal = u.notes_name WHERE u.id = p_user
-    UNION ALL SELECT a.level FROM acl_entries a JOIN user_groups g ON a.principal_type = 'group' AND a.principal = g.group_name WHERE g.user_id = p_user
-  ) x
-$$;
 
 -- Notes edit rule: Editor and above edit every document they can read;
 -- an Author edits only documents whose Authors field names them (directly, by group or by role).
@@ -56,8 +30,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
   detail     jsonb
 );
 
--- Outbox: the Function writes notifications here; a sender (Logic App / Azure Communication Services email)
--- delivers them. Writing to a table first means a mail outage never loses an escalation.
+-- Outbox: the Function writes notifications here, in the same transaction as the escalation. A sender would deliver
+-- them and set sent_at (Azure Communication Services e-mail or Microsoft Graph sendMail); that sender is not built
+-- in this lab. Writing to a table first means a mail outage never loses an escalation.
 CREATE TABLE IF NOT EXISTS notifications (
   id         bigserial PRIMARY KEY,
   created_at timestamptz NOT NULL DEFAULT now(),

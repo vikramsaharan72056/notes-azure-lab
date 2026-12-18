@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import DOMPurify from 'dompurify';
 import { api, ApiError, download, getToken, setToken, type Me, type RequestDetail, type RequestItem } from './api';
+import { loadConfig, signInEntra, signOutEntra, startEntra, type WebConfig } from './auth';
 
 // The four Notes views of COMS, now tabs over one API endpoint.
 const VIEWS = [
@@ -10,19 +11,39 @@ const VIEWS = [
   { key: 'number', label: 'By Request No' },
 ];
 const STATUSES = ['open', 'in_progress', 'on_hold', 'closed'];
-const LEVEL = ['No access', '', 'Reader', 'Author', 'Editor', '', 'Manager'];
+const LEVEL = ['No Access', 'Depositor', 'Reader', 'Author', 'Editor', 'Designer', 'Manager'];
 const fmt = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 
 export function App() {
+  const [cfg, setCfg] = useState<WebConfig | null>(null);
   const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState('');
   useEffect(() => {
-    if (getToken()) api<Me>('/api/me').then(setMe).catch(() => setToken(null));
+    loadConfig().then(async (c) => {
+      setCfg(c);
+      const signedIn = c.authMode === 'entra' ? await startEntra(c) : Boolean(getToken());
+      if (signedIn) setMe(await api<Me>('/api/me'));
+    }).catch((e) => (setToken(null), setError(e.message)));
   }, []);
-  if (!me) return <SignIn onSignedIn={setMe} />;
-  return <Main me={me} onSignOut={() => (setToken(null), setMe(null))} />;
+  if (!cfg) return null;
+  if (!me) return cfg.authMode === 'entra' ? <EntraSignIn cfg={cfg} error={error} /> : <SignIn onSignedIn={setMe} />;
+  const signOut = () => (cfg.authMode === 'entra' ? signOutEntra() : (setToken(null), setMe(null)));
+  return <Main me={me} onSignOut={signOut} />;
 }
 
-/** DEV sign-in: pick a directory user. In Azure this screen is the Microsoft (Entra ID) sign-in page. */
+/** Azure: Microsoft Entra ID sign-in (redirect to Microsoft's page and back). */
+function EntraSignIn({ cfg, error }: { cfg: WebConfig; error: string }) {
+  return (
+    <div className="signin">
+      <h1>IEFMS</h1>
+      <p className="muted">Facility requests, migrated from the Lotus Notes app COMS.</p>
+      {error && <p className="error">{error}</p>}
+      <button onClick={() => signInEntra(cfg)}>Sign in with Microsoft</button>
+    </div>
+  );
+}
+
+/** DEV sign-in: pick a directory user. In Azure the Microsoft sign-in above is used instead. */
 function SignIn({ onSignedIn }: { onSignedIn: (m: Me) => void }) {
   const [users, setUsers] = useState<{ name: string; email: string; department: string }[]>([]);
   const [error, setError] = useState('');

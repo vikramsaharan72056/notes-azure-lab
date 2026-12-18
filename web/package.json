@@ -8,6 +8,7 @@
     "preview": "vite preview --port 5190"
   },
   "dependencies": {
+    "@azure/msal-browser": "^5.32.0",
     "dompurify": "^3.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

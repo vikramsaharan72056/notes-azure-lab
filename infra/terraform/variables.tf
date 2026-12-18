@@ -48,10 +48,32 @@ variable "image_tag" {
   default     = "latest"
 }
 
+# Microsoft Entra ID app registrations, created once by a tenant administrator:
+#   - "IEFMS API": exposes the scope access_as_user and the app role Admin; manifest accessTokenAcceptedVersion = 2
+#   - "IEFMS web": a single-page application (SPA) with redirect URI https://<web_url>/, allowed to call that scope
 variable "entra_api_audience" {
-  description = "Application ID URI of the API's Entra ID app registration"
+  description = "Application (client) ID of the IEFMS API app registration. v2.0 access tokens carry it as their audience (aud)."
   type        = string
-  default     = "api://iefms"
+  validation {
+    condition     = can(regex("^[0-9a-fA-F-]{36}$", var.entra_api_audience))
+    error_message = "Use the API app registration's Application (client) ID, a GUID (not the api:// URI)."
+  }
+}
+
+variable "entra_api_scope" {
+  description = "Scope the web app asks for, e.g. api://<api-client-id>/access_as_user"
+  type        = string
+}
+
+variable "entra_web_client_id" {
+  description = "Application (client) ID of the IEFMS web (single-page app) registration"
+  type        = string
+}
+
+variable "vnet_cidr" {
+  description = "Address space of the virtual network (a /16; subnets are carved out of it)"
+  type        = string
+  default     = "10.40.0.0/16"
 }
 
 variable "tags" {
