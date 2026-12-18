@@ -1,0 +1,116 @@
+# IEFMS on the in-house Ubuntu server. Images come from GHCR (built and tested by CI); nothing is built here.
+# Every port is bound to 127.0.0.1: the public way in is nginx -> Cloudflare tunnel, behind Cloudflare Access.
+# Secrets live in .env (created by setup.sh, never committed).
+name: iefms
+x-db: &db
+  DATABASE_URL: postgres://iefms:${POSTGRES_PASSWORD}@postgres:5432/iefms
+x-azurite: &azurite DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: iefms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: iefms
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iefms -d iefms"]
+      interval: 5s
+      retries: 20
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose --skipApiVersionCheck -l /data
+    volumes: [azurite:/data]
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    image: ghcr.io/vikramsaharan72056/iefms-migrate:${IMAGE_TAG:-latest}
+    environment:
+      <<: *db
+      AZURE_STORAGE_CONNECTION_STRING: *azurite
+    depends_on:
+      postgres: { condition: service_healthy }
+      azurite: { condition: service_started }
+    mem_limit: 768m
+    logging: *logging
+
+  api:
+    image: ghcr.io/vikramsaharan72056/iefms-api:${IMAGE_TAG:-latest}
+    environment:
+      <<: *db
+      AZURE_STORAGE_CONNECTION_STRING: *azurite
+      AUTH_MODE: dev
+      DEV_JWT_SECRET: ${DEV_JWT_SECRET}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    mem_limit: 384m
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    image: ghcr.io/vikramsaharan72056/iefms-web:${IMAGE_TAG:-latest}
+    environment: { API_UPSTREAM: "http://api:4100" }
+    ports: ["127.0.0.1:${WEB_PORT:-8190}:80"]
+    depends_on: [api]
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *logging
+
+  functions:
+    image: ghcr.io/vikramsaharan72056/iefms-functions:${IMAGE_TAG:-latest}
+    environment:
+      <<: *db
+      AzureWebJobsStorage: *azurite
+      AzureWebJobsSecretStorageType: files
+      TZ: Asia/Kolkata
+    volumes: [./functions-secrets:/azure-functions-host/Secrets]
+    # Not published: run the agent by hand with   ./iefms.sh escalate
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    volumes:
+      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_SERVER_ROOT_URL: https://${PUBLIC_HOST}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/iefms.json
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3390}:3000"]
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:
+  azurite:
+  prometheus:
+  grafana:

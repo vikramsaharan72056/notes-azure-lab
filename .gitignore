@@ -8,3 +8,7 @@ functions/node_modules/azure-functions-core-tools/
 *.tfstate.*
 terraform.tfvars
 crash.log
+deploy/server/.env
+deploy/server/functions-secrets/
+deploy/server/backups/
+deploy/server/nginx-iefms.rendered.conf
