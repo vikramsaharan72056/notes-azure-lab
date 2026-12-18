@@ -1,0 +1,96 @@
+# The whole IEFMS system in containers: data stores, the migration job, the app, the Function,
+# and monitoring. Self-contained (own volumes), so it never touches the dev database in infra/.
+#
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#   UI http://localhost:8090 · API http://localhost:4110 · Function http://localhost:7080
+#   Prometheus http://localhost:9095 · Grafana http://localhost:3300 (admin / admin)
+name: iefms
+x-db: &db
+  DATABASE_URL: postgres://iefms:${POSTGRES_PASSWORD:-iefms_local_pw}@postgres:5432/iefms
+x-storage: &storage
+  # Azurite's public development key (documented by Microsoft, not a secret).
+  AZURE_STORAGE_CONNECTION_STRING: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: iefms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iefms_local_pw}
+      POSTGRES_DB: iefms
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iefms -d iefms"]
+      interval: 5s
+      retries: 20
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose --skipApiVersionCheck -l /data
+    volumes: [azurite:/data]
+
+  migrate:
+    build: { context: .., dockerfile: migration/Dockerfile }
+    image: iefms/migrate:local
+    environment: { <<: [*db, *storage] }
+    depends_on:
+      postgres: { condition: service_healthy }
+      azurite: { condition: service_started }
+
+  api:
+    build: ../api
+    image: iefms/api:local
+    environment:
+      <<: [*db, *storage]
+      AUTH_MODE: dev
+      DEV_JWT_SECRET: ${DEV_JWT_SECRET:-compose-dev-only-secret}
+    ports: ["127.0.0.1:4110:4100"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  web:
+    build: ../web
+    image: iefms/web:local
+    environment: { API_UPSTREAM: "http://api:4100" }
+    ports: ["127.0.0.1:8090:80"]
+    depends_on: [api]
+    restart: unless-stopped
+
+  functions:
+    build: ../functions
+    image: iefms/functions:local
+    environment:
+      <<: *db
+      AzureWebJobsStorage: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;
+      AzureWebJobsSecretStorageType: files
+    volumes:
+      # Function keys for the HTTP trigger (authLevel: function). Local key only; in Azure the platform manages keys.
+      - ./functions-secrets:/azure-functions-host/Secrets
+    ports: ["127.0.0.1:7080:80"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9095:9090"]
+    depends_on: [api]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/iefms.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3300:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  pgdata:
+  azurite:

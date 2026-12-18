@@ -1,0 +1,33 @@
+# Stand-in for an Azure Storage account (blobs for attachments; queues/tables for the Functions host).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azurite
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: azurite } }
+  template:
+    metadata: { labels: { app: azurite } }
+    spec:
+      containers:
+        - name: azurite
+          image: mcr.microsoft.com/azure-storage/azurite
+          args: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--tableHost", "0.0.0.0", "--loose", "--skipApiVersionCheck"]
+          ports: [{ containerPort: 10000 }, { containerPort: 10001 }, { containerPort: 10002 }]
+          readinessProbe:
+            tcpSocket: { port: 10000 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: azurite
+spec:
+  selector: { app: azurite }
+  ports:
+    - { name: blob, port: 10000 }
+    - { name: queue, port: 10001 }
+    - { name: table, port: 10002 }

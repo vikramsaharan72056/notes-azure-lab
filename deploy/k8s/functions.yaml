@@ -1,0 +1,47 @@
+# One replica: the timer trigger must fire once a day, not once per pod. (In Azure the host takes a
+# blob lease so only one instance runs a timer; one replica keeps it simple here.)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: functions
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: functions } }
+  template:
+    metadata: { labels: { app: functions } }
+    spec:
+      initContainers:
+        # The Functions host wants a writable secrets folder: copy the keys from the Secret.
+        - name: keys
+          image: busybox:1.37
+          command: ["sh", "-c", "cp /keys/host.json /secrets/host.json"]
+          volumeMounts:
+            - { name: keys, mountPath: /keys }
+            - { name: secrets, mountPath: /secrets }
+      containers:
+        - name: functions
+          image: iefms/functions:local
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 80 }]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: iefms-secrets, key: DATABASE_URL } }
+            - name: AzureWebJobsStorage
+              valueFrom: { secretKeyRef: { name: iefms-secrets, key: AZURE_STORAGE_CONNECTION_STRING } }
+            - { name: AzureWebJobsSecretStorageType, value: files }
+          volumeMounts: [{ name: secrets, mountPath: /azure-functions-host/Secrets }]
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 768Mi }
+      volumes:
+        - { name: keys, secret: { secretName: functions-keys } }
+        - { name: secrets, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: functions
+spec:
+  selector: { app: functions }
+  ports: [{ port: 80 }]

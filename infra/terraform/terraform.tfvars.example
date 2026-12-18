@@ -1,0 +1,5 @@
+# cp terraform.tfvars.example terraform.tfvars
+prefix      = "iefms"
+environment = "dev"
+location    = "centralindia"
+image_tag   = "latest"

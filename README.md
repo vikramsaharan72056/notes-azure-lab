@@ -105,9 +105,75 @@ If `npm start` in `functions/` says the Core Tools binary is missing, unzip
 unless the plan supports `WEBSITE_TIME_ZONE`, so `0 30 0 * * *` = 06:00 IST. Locally, Core Tools on Windows uses
 **your PC's** time zone, so the same schedule shows as 00:30 IST. Always check the "next 5 occurrences" the host prints.
 
-## Roadmap (next phases)
+## Phase 3: containers, Kubernetes, CI/CD (done)
 
-- **Phase 3: DevOps.** Dockerfiles, Kubernetes (local cluster with kind: deployment, service, ingress, configmap/secret,
-  rolling update), GitHub Actions CI (test → build image → deploy).
-- **Phase 4: cloud + operations.** Terraform for the Azure resources (resource group, PostgreSQL, storage account, container app or AKS,
-  Key Vault), Prometheus + Grafana dashboards, logs to ELK.
+```
+api/Dockerfile          multi-stage: tsc build, then node:24-alpine with prod deps only, non-root, healthcheck
+web/Dockerfile          Vite build served by nginx; nginx proxies /api to the API (one origin, no CORS)
+functions/Dockerfile    the official Azure Functions runtime image (mcr.microsoft.com/azure-functions/node:4-node22)
+migration/Dockerfile    the migration as a one-shot job: full load -> delta -> validation (exit 1 blocks go-live)
+deploy/docker-compose.yml   the whole system + Prometheus + Grafana, self-contained (own volumes)
+deploy/k8s/                 kustomize: StatefulSet, Deployments, Job, Services, ConfigMap, Secret, PodDisruptionBudget
+.github/workflows/ci.yml    test -> terraform validate -> build images -> deploy to kind -> smoke test -> push to GHCR
+```
+
+**Everything in Docker Compose**
+
+```bash
+docker compose -f deploy/docker-compose.yml up -d --build
+# UI http://localhost:8090   API http://localhost:4110   Function http://localhost:7080
+# Prometheus http://localhost:9095   Grafana http://localhost:3300 (admin / admin)
+curl -X POST "http://localhost:7080/api/escalateOverdueNow?code=local-dev-function-key"   # 401 without the key
+```
+
+The `migrate` service must finish successfully (`service_completed_successfully`) before the API and the Function start:
+the same gate as a real cut-over.
+
+**Kubernetes (kind = a real cluster inside Docker)**
+
+```bash
+kind create cluster --config deploy/k8s/kind-cluster.yaml
+docker compose -f deploy/docker-compose.yml build
+for i in migrate api web functions; do kind load docker-image iefms/$i:local --name iefms; done
+kubectl apply -k deploy/k8s
+kubectl -n iefms wait --for=condition=complete job/migrate --timeout=600s
+kubectl -n iefms get pods                       # UI on http://localhost:8096
+kubectl -n iefms rollout restart deploy/api     # zero-downtime release (measured: 159 requests, 0 failed)
+```
+
+| Kubernetes object | Why |
+|---|---|
+| `Job` migrate | runs once; a failed validation fails the Job (`backoffLimit`), nothing else starts |
+| init container on the API | waits for a finished row in `migration_runs`, so pods never serve an empty database |
+| `Deployment` api / web, 2 replicas | `maxUnavailable: 0` rolling updates; readiness probe on `/health` gates traffic |
+| `PodDisruptionBudget` | node maintenance can't take both API pods down |
+| `Deployment` functions, 1 replica, `Recreate` | the timer must fire once, not once per pod |
+| `StatefulSet` postgres + PVC | stable storage locally; in Azure the database is a managed service, not a pod |
+| `ConfigMap` / `Secret` (kustomize generators) | config out of the image; hashed names roll pods when values change. In AKS: Key Vault via the CSI driver |
+| security context | non-root, no privilege escalation, read-only root filesystem for the API |
+
+## Phase 4: Azure with Terraform, monitoring (done)
+
+`infra/terraform/` describes the production target (validated with `terraform validate`; `apply` needs an Azure subscription):
+
+| Local stand-in | Azure resource |
+|---|---|
+| postgres container | Azure Database for PostgreSQL Flexible Server 16 + `iefms` database |
+| azurite | Storage account (versioning, soft delete, TLS 1.2, no public blobs) + `coms-attachments` container |
+| api / web containers | Azure Container Apps: web public, API internal-only ingress, HTTP autoscaling 1-5 |
+| migrate job | Container Apps Job, manual trigger, no retries |
+| functions container | Linux Function App on the consumption plan, Node 22 |
+| `.env` / k8s Secret | Key Vault (RBAC); apps read secrets through a user-assigned managed identity; the Function uses `@Microsoft.KeyVault(...)` references |
+| Prometheus / logs | Log Analytics workspace + Application Insights |
+
+```bash
+cd infra/terraform
+terraform init && terraform plan -var image_tag=<git sha>
+terraform apply ...
+az containerapp job start -n $(terraform output -raw migrate_job_name) -g $(terraform output -raw resource_group)
+```
+
+**Monitoring** (`deploy/observability/`): Prometheus scrapes the API's `/metrics`; Grafana loads the *IEFMS API*
+dashboard automatically (request rate, p50/p95/p99 latency, 5xx ratio, refusals by security rule, memory, event loop lag).
+Alert rules: API down, 5xx above 5%, p95 above 1 s, and a spike in `iefms_access_denied_total`: after a migration,
+a sudden rise in refused reads usually means a broken Readers mapping (or someone probing).

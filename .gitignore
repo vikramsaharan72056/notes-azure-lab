@@ -3,3 +3,8 @@ dist/
 functions/local.settings.json
 functions/node_modules/azure-functions-core-tools/
 *.log
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log

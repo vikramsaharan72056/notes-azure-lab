@@ -1,0 +1,143 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: migrate, validate, test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: iefms
+          POSTGRES_PASSWORD: iefms_local_pw
+          POSTGRES_DB: iefms
+        ports: ["5450:5432"]
+        options: >-
+          --health-cmd "pg_isready -U iefms -d iefms" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Azurite (Blob, Queue, Table)
+        run: >
+          docker run -d --name azurite -p 10100:10000 -p 10101:10001 -p 10102:10002
+          mcr.microsoft.com/azure-storage/azurite
+          azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose --skipApiVersionCheck
+
+      - name: Install
+        run: |
+          npm ci
+          npm ci --prefix api
+          npm ci --prefix functions --ignore-scripts
+          npm ci --prefix web
+
+      - name: Migration unit tests
+        run: npm test
+      - name: Full load, cut-over delta, validation (fails the build on any failed check)
+        run: |
+          npm run migrate
+          npm run migrate:delta
+          npm run validate
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-report
+          path: docs/validation-report.md
+
+      - name: API security tests
+        run: npm test --prefix api
+      - name: Function tests
+        run: npm test --prefix functions
+      - name: Type checks and builds
+        run: |
+          (cd api && npx tsc -p . --noEmit)
+          (cd functions && npx tsc -p .)
+          npm run build --prefix web
+
+  terraform:
+    name: terraform fmt + validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  deploy-kind:
+    name: images + deploy to Kubernetes (kind) + smoke test
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: |
+          docker build -t iefms/api:local api
+          docker build -t iefms/web:local web
+          docker build -t iefms/functions:local functions
+          docker build -t iefms/migrate:local -f migration/Dockerfile .
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: iefms
+          config: deploy/k8s/kind-cluster.yaml
+
+      - name: Load images and deploy
+        run: |
+          for i in api web functions migrate; do kind load docker-image iefms/$i:local --name iefms; done
+          kubectl apply -k deploy/k8s
+          kubectl -n iefms wait --for=condition=complete job/migrate --timeout=600s
+          kubectl -n iefms rollout status deploy/api --timeout=300s
+          kubectl -n iefms rollout status deploy/web --timeout=300s
+
+      - name: Smoke test (security rules through the web proxy)
+        run: |
+          token() { curl -sf -X POST -H 'content-type: application/json' -d "{\"email\":\"$1\"}" http://localhost:8096/dev/token | jq -r .token; }
+          count() { curl -sf -H "authorization: Bearer $(token $1)" 'http://localhost:8096/api/requests?limit=500' | jq '.total // (.items | length)'; }
+          fatima=$(count fatima.khan@acme.example); john=$(count john.dsouza@acme.example)
+          echo "Fatima (HR, no team) sees $fatima, John ([Admin]) sees $john"
+          test "$fatima" -lt "$john"
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n iefms get pods -o wide
+          kubectl -n iefms describe pods | tail -100
+          kubectl -n iefms logs job/migrate --all-containers | tail -50
+
+      - name: Push images to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          owner=$(echo "$REGISTRY" | tr '[:upper:]' '[:lower:]')
+          for i in api web functions migrate; do
+            for tag in ${{ github.sha }} latest; do
+              docker tag iefms/$i:local $owner/iefms-$i:$tag
+              docker push $owner/iefms-$i:$tag
+            done
+          done

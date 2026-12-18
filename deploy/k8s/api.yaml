@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # never drop below 2 serving pods during a release
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata:
+      labels: { app: api }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "4100", prometheus.io/path: /metrics }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      initContainers:
+        # Start only after the migration has loaded the data (a finished run in migration_runs).
+        - name: wait-for-migration
+          image: postgres:16
+          envFrom: [{ secretRef: { name: iefms-secrets } }]
+          command: ["sh", "-c", "until psql \"$DATABASE_URL\" -tAc \"SELECT 1 FROM migration_runs WHERE finished_at IS NOT NULL LIMIT 1\" 2>/dev/null | grep -q 1; do echo waiting for migration; sleep 3; done"]
+          securityContext: { runAsUser: 999 }
+      containers:
+        - name: api
+          image: iefms/api:local
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 4100 }]
+          envFrom:
+            - configMapRef: { name: iefms-config }
+            - secretRef: { name: iefms-secrets }
+          readinessProbe:
+            httpGet: { path: /health, port: 4100 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 4100 }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app: api }
+  ports: [{ port: 4100 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: api } }

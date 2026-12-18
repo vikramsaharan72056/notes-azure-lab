@@ -1,0 +1,29 @@
+# kubectl apply -k deploy/k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: iefms
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - azurite.yaml
+  - migrate-job.yaml
+  - api.yaml
+  - web.yaml
+  - functions.yaml
+configMapGenerator:
+  - name: iefms-config
+    literals:
+      - AUTH_MODE=dev
+      - API_UPSTREAM=http://api:4100
+# Local development values only. In AKS these come from Azure Key Vault through the Secrets Store CSI driver
+# (or workload identity + Key Vault references), never from the repository.
+secretGenerator:
+  - name: iefms-secrets
+    literals:
+      - POSTGRES_PASSWORD=iefms_k8s_local_pw
+      - DATABASE_URL=postgres://iefms:iefms_k8s_local_pw@postgres:5432/iefms
+      - DEV_JWT_SECRET=k8s-dev-only-secret
+      - AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;
+  - name: functions-keys
+    files:
+      - host.json=function-keys.json

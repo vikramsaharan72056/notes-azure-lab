@@ -101,7 +101,7 @@ export function createApp() {
   // ----- one request -----
   app.get('/api/requests/:id', wrap(async (req, res) => {
     const uid = req.caller!.userId;
-    const id = req.params.id;
+    const id = String(req.params.id);
     if (!/^[0-9a-f-]{36}$/.test(id)) return res.status(404).json({ error: 'Not found' });
     const r = (
       await pool.query(

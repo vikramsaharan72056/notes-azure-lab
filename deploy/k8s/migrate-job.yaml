@@ -1,0 +1,23 @@
+# The migration as a Kubernetes Job: full load, cut-over delta, validation. A failed validation fails the Job.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  backoffLimit: 2
+  template:
+    metadata: { labels: { app: migrate } }
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: wait-for-stores
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z postgres 5432 && nc -z azurite 10000; do echo waiting; sleep 2; done"]
+      containers:
+        - name: migrate
+          image: iefms/migrate:local
+          imagePullPolicy: IfNotPresent
+          envFrom: [{ secretRef: { name: iefms-secrets } }]
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { memory: 768Mi }
