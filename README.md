@@ -47,6 +47,10 @@ npm run validate
 npm test                    # unit tests for the transform rules
 ```
 
+Connection settings come only from the environment. For local work the npm scripts load `.env.development`
+(the lab's local containers and Azurite's published development key); it never goes into an image, and in Azure
+the values come from Key Vault.
+
 Look at the data: `docker exec -it notes-azure-lab-postgres-1 psql -U iefms -d iefms`
 
 ```sql

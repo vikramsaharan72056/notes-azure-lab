@@ -180,7 +180,7 @@ function Detail({ id, onOpen, onChanged }: { id: string; onOpen: (id: string) =>
               {STATUSES.map((s) => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}
             </select>
           ) : (
-            <span title="Only people in the Authors field (or Editors) can change it">{r.status.replace('_', ' ')} (read only)</span>
+            <span title="Editors can change it, and Authors named in its Authors field; Readers cannot">{r.status.replace('_', ' ')} (read only)</span>
           )}
         </dd>
         <dt>Priority</dt><dd>{r.priority ?? '—'}</dd>

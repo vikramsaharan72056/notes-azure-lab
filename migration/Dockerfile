@@ -5,9 +5,13 @@ FROM node:24-alpine
 RUN apk upgrade --no-cache
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci && npm cache clean --force
+# Runtime dependencies only (tsx runs the TypeScript; the compiler is not needed). Then remove npm itself:
+# nothing runs it at runtime, and its bundled tools carry known vulnerabilities.
+RUN npm ci --omit=dev && npm cache clean --force \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY migration ./migration
 COPY legacy ./legacy
 RUN mkdir -p docs && chown -R node:node /app
 USER node
-CMD ["sh", "-c", "npx tsx migration/src/run.ts full && npx tsx migration/src/run.ts delta && npx tsx migration/src/validate.ts"]
+# DATABASE_URL and AZURE_STORAGE_CONNECTION_STRING come from the environment (compose, Kubernetes, Azure).
+CMD ["sh", "-c", "./node_modules/.bin/tsx migration/src/run.ts full && ./node_modules/.bin/tsx migration/src/run.ts delta && ./node_modules/.bin/tsx migration/src/validate.ts"]

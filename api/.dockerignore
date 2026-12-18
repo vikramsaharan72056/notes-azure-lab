@@ -3,3 +3,4 @@
 .git
 functions/local.settings.json
 *.log
+.env*

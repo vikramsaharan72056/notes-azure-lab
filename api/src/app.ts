@@ -11,9 +11,9 @@ import type pg from 'pg';
 import { pool } from './db.js';
 import { authMode, devToken, requireAuth } from './auth.js';
 
-const blobConnection =
-  process.env.AZURE_STORAGE_CONNECTION_STRING ||
-  'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10100/devstoreaccount1;';
+// From the environment only (locally .env.development; in Azure a Key Vault secret). No keys in code.
+const blobConnection = process.env.AZURE_STORAGE_CONNECTION_STRING;
+if (!blobConnection) throw new Error('AZURE_STORAGE_CONNECTION_STRING is not set (locally: run through the npm scripts)');
 const container = BlobServiceClient.fromConnectionString(blobConnection).getContainerClient('coms-attachments');
 
 // ---------- metrics for Prometheus (scraped in Phase 4) ----------

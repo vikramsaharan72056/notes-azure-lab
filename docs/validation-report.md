@@ -1,4 +1,4 @@
-# Validation report (2026-12-18T09:53:15.962Z)
+# Validation report (2026-12-18T10:03:50.088Z)
 
 Source: coms-full.dxl + coms-delta.dxl + deletions, names.json, coms-acl.json. Target: PostgreSQL (iefms) + Blob container `coms-attachments`.
 

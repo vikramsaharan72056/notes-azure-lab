@@ -13,7 +13,10 @@ RUN apk upgrade --no-cache
 ENV NODE_ENV=production PORT=4100
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# Production dependencies only; then remove npm itself (the API runs with plain node, and npm's bundled tools
+# carry known vulnerabilities).
+RUN npm ci --omit=dev && npm cache clean --force \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=build /app/dist ./dist
 USER node
 EXPOSE 4100
