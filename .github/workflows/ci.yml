@@ -96,10 +96,12 @@ jobs:
 
       - name: Build images
         run: |
-          docker build -t iefms/api:local api
-          docker build -t iefms/web:local web
-          docker build -t iefms/functions:local functions
-          docker build -t iefms/migrate:local -f migration/Dockerfile .
+          # The source label links each GHCR package to this repository, so GITHUB_TOKEN may publish it.
+          L="--label org.opencontainers.image.source=https://github.com/${{ github.repository }} --label org.opencontainers.image.revision=${{ github.sha }}"
+          docker build $L -t iefms/api:local api
+          docker build $L -t iefms/web:local web
+          docker build $L -t iefms/functions:local functions
+          docker build $L -t iefms/migrate:local -f migration/Dockerfile .
 
       - name: Create kind cluster
         uses: helm/kind-action@v1
