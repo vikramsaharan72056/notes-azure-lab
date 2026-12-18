@@ -40,7 +40,9 @@ done
 docker compose pull
 docker compose up -d
 echo "Waiting for the migration (full load, delta, validation)..."
-docker compose wait migrate >/dev/null || { docker compose logs migrate | tail -40; echo "Migration failed: stopping here." >&2; exit 1; }
+# "up -d" already waited for the migration (service_completed_successfully); check its exit code directly.
+code=$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq migrate)")
+if [ "$code" != 0 ]; then docker compose logs migrate | tail -40; echo "Migration failed (exit $code): stopping here." >&2; exit 1; fi
 docker compose logs migrate | grep -E "PASS|FAIL|ALL CHECKS" | tail -16
 
 # nginx site (rendered here; installing it needs root)
