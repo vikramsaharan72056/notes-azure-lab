@@ -93,12 +93,14 @@ function richBody(subject: string, link?: { unid: string; title: string }) {
   return `<item name='Body'><richtext><pardef id='1'/><par def='1'><run><font style='bold'/>Issue:</run> ${esc(subject)}.</par><par def='1'>Reported by the floor team. Please attend at the earliest &amp; update this request.</par>${rows}${dl}</richtext></item>`;
 }
 
-function makeDocs(count: number, start: Date, end: Date) {
+// Every date is clamped to the export date: a document cannot change after it was exported.
+function makeDocs(count: number, start: Date, end: Date, exported: Date) {
   const docs: Doc[] = [];
+  const upTo = (t: number) => new Date(Math.min(t, exported.getTime()));
   const span = end.getTime() - start.getTime();
   for (let i = 0; i < count; i++) {
     const created = new Date(start.getTime() + rnd() * span);
-    const modified = new Date(created.getTime() + int(0, 60) * 86400000);
+    const modified = upTo(created.getTime() + int(0, 60) * 86400000);
     const id = unid();
     const requester = pick(people.slice(0, 8));
     const assignees = Array.from(new Set([pick(people), pick(people)])).map(canon);
@@ -135,7 +137,7 @@ function makeDocs(count: number, start: Date, end: Date) {
 
     // Response documents (children)
     for (let c = 0; c < int(0, 3); c++) {
-      const cDate = new Date(created.getTime() + int(1, 30) * 3600000 * 24);
+      const cDate = upTo(created.getTime() + int(1, 30) * 3600000 * 24);
       docs.push({
         unid: unid(),
         form: 'Comment',
@@ -145,7 +147,7 @@ function makeDocs(count: number, start: Date, end: Date) {
       });
     }
     if (rnd() > 0.7) {
-      const aDate = new Date(created.getTime() + int(1, 10) * 86400000);
+      const aDate = upTo(created.getTime() + int(1, 10) * 86400000);
       docs.push({
         unid: unid(),
         form: 'Approval',
@@ -168,7 +170,7 @@ function wrap(docs: Doc[], title: string) {
 }
 
 // ---------- FULL export ----------
-const full = makeDocs(180, new Date(Date.UTC(2012, 0, 1)), new Date(Date.UTC(2026, 10, 30)));
+const full = makeDocs(180, new Date(Date.UTC(2012, 0, 1)), new Date(Date.UTC(2026, 10, 30)), new Date(Date.UTC(2026, 11, 14)));
 // Two save conflicts: a copy of a Request marked $Conflict, pointing at the original with $REF
 for (const original of full.filter((d) => d.form === 'Request').slice(5, 7)) {
   full.push({ ...original, unid: unid(), xml: `<item name='$Conflict'><text></text></item><item name='$REF'><text>${original.unid}</text></item>` + original.xml });
@@ -177,7 +179,7 @@ writeFileSync(join(out, 'coms-full.dxl'), wrap(full, 'COMS - Complaint & Operati
 
 // ---------- DELTA export (after the full one: changed, new and deleted documents) ----------
 const changed = full.filter((d) => d.form === 'Request').slice(10, 22).map((d) => ({ ...d, modified: new Date(Date.UTC(2026, 11, 15)), xml: d.xml.replace(/<item name='Status'><text>[^<]*<\/text><\/item>/, "<item name='Status'><text>Closed</text></item>") }));
-const added = makeDocs(8, new Date(Date.UTC(2026, 11, 1)), new Date(Date.UTC(2026, 11, 16)));
+const added = makeDocs(8, new Date(Date.UTC(2026, 11, 1)), new Date(Date.UTC(2026, 11, 16)), new Date(Date.UTC(2026, 11, 16)));
 writeFileSync(join(out, 'coms-delta.dxl'), wrap([...changed, ...added], 'COMS - delta export'));
 const deleted = full.filter((d) => d.form === 'Request').slice(30, 33).map((d) => d.unid);
 writeFileSync(join(out, 'coms-delta-deletions.json'), JSON.stringify({ deletedUnids: deleted, note: 'Deletion stubs: documents deleted in Notes since the full export' }, null, 2));
